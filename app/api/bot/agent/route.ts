@@ -125,7 +125,11 @@ export async function POST(req: NextRequest) {
           retailer: string | null;
           retailer_sku: string | null;
         };
-        const retailer = row.retailer === "pokemoncenter" ? "pokemoncenter" : "target";
+        // Known retailers pass through; anything else (or null) is Target.
+        // The machine-side monitors key off this: pc_monitor watches
+        // pokemoncenter rows, walmart_monitor watches walmart rows, and the
+        // Target monitor watches target rows only.
+        const retailer = row.retailer === "pokemoncenter" || row.retailer === "walmart" ? row.retailer : "target";
         const sku = row.retailer_sku ?? null;
         return {
           tcin: row.target_tcin != null ? String(row.target_tcin) : (sku ?? ""),
@@ -134,7 +138,9 @@ export async function POST(req: NextRequest) {
             row.target_url ??
             (retailer === "pokemoncenter" && sku
               ? `https://www.pokemoncenter.com/product/${sku}`
-              : `https://www.target.com/p/-/A-${row.target_tcin}`),
+              : retailer === "walmart" && sku
+                ? `https://www.walmart.com/ip/${sku}`
+                : `https://www.target.com/p/-/A-${row.target_tcin}`),
           msrp: row.msrp,
           retailer,
           sku,
@@ -237,10 +243,15 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
-  // -- enrich (pc_monitor fills in name/image/price for PC watchlist rows) ------
+  // -- enrich (monitors fill in name/image/price for their retailer's rows) ----
   if (action === "enrich") {
     const sku = typeof body.sku === "string" ? body.sku : null;
     if (!sku) return NextResponse.json({ error: "sku required" }, { status: 400 });
+    // pc_monitor never sent a retailer — keep pokemoncenter as the default so
+    // existing machines stay compatible; walmart_monitor sends "walmart".
+    const enrichRetailer = typeof body.retailer === "string" && body.retailer.trim()
+      ? body.retailer.trim()
+      : "pokemoncenter";
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
     if (typeof body.name === "string" && body.name.trim()) patch.product_name = body.name.trim().slice(0, 300);
     if (typeof body.imageUrl === "string" && body.imageUrl.startsWith("http")) patch.image_url = body.imageUrl;
@@ -249,7 +260,7 @@ export async function POST(req: NextRequest) {
     const { error } = await supabase
       .from("watchlist")
       .update(patch)
-      .eq("retailer", "pokemoncenter")
+      .eq("retailer", enrichRetailer)
       .eq("retailer_sku", sku);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     return NextResponse.json({ ok: true });
