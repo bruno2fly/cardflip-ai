@@ -251,8 +251,8 @@ export async function POST(req: NextRequest) {
   if (action === "report") {
     const tcin = typeof body.tcin === "string" || typeof body.tcin === "number" ? String(body.tcin) : null;
     const status = typeof body.status === "string" ? body.status : null;
-    if (!tcin || !status || !["ordered", "failed", "alert"].includes(status)) {
-      return NextResponse.json({ error: "tcin + status(ordered|failed|alert) required" }, { status: 400 });
+    if (!tcin || !status || !["ordered", "failed", "cancelled", "alert"].includes(status)) {
+      return NextResponse.json({ error: "tcin + status(ordered|failed|cancelled|alert) required" }, { status: 400 });
     }
     // Which retailer this report belongs to. Order matters:
     //   1. explicit body.retailer from the monitor (walmart_monitor sends it)
