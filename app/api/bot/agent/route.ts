@@ -228,11 +228,36 @@ export async function POST(req: NextRequest) {
     if (!tcin || !status || !["ordered", "failed", "alert"].includes(status)) {
       return NextResponse.json({ error: "tcin + status(ordered|failed|alert) required" }, { status: 400 });
     }
+    // Which retailer this report belongs to. Order matters:
+    //   1. explicit body.retailer from the monitor (walmart_monitor sends it)
+    //   2. synthetic walmart drop-window ids ("walmart-window-...")
+    //   3. watchlist lookup by retailer_sku — PC SKUs and Walmart item IDs
+    //      both live there; Target TCINs never match, so target stays default
+    // Resolution is server-side only: no machine update needed.
+    let retailer = "target";
+    if (typeof body.retailer === "string" && body.retailer.trim()) {
+      retailer = body.retailer.trim();
+    } else if (tcin.startsWith("walmart-window")) {
+      retailer = "walmart";
+    } else {
+      try {
+        const { data: wlRows } = await supabase
+          .from("watchlist")
+          .select("retailer")
+          .eq("retailer_sku", tcin)
+          .limit(1);
+        const found = (wlRows as { retailer: string | null }[] | null)?.[0];
+        if (found?.retailer) retailer = found.retailer;
+      } catch {
+        // keep the target default
+      }
+    }
     const insert: Record<string, unknown> = {
       tcin,
       product_name: typeof body.productName === "string" ? body.productName : "",
       status,
       source: "auto",
+      retailer,
       finished_at: new Date().toISOString(),
       bot_id: botId,
     };

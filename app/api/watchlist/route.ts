@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { PRODUCTS, type SealedProduct } from "@/lib/products";
-import { addCuratedProductToWatchlist, addTargetCatalogToWatchlist, addToWatchlist, getWatchlist } from "@/lib/watchlist";
+import { addCuratedProductToWatchlist, addTargetCatalogToWatchlist, addToWatchlist, addWalmartToWatchlist, getWatchlist } from "@/lib/watchlist";
 
 export const dynamic = "force-dynamic";
 
@@ -58,7 +58,25 @@ export async function POST(request: Request) {
       productId?: unknown;
       product?: ProductPayload;
       targetProduct?: TargetProductPayload;
+      walmartProduct?: { url?: unknown; alertPrice?: unknown };
     };
+
+    // Walmart path: a product identified by its FULL walmart.com product URL
+    // plus an alert-at-or-below price. The server fetches the page once to
+    // resolve name/price/image, then walmart_monitor takes over from the bot
+    // machine (see lib/watchlist.ts for why full URLs are mandatory).
+    if (body.walmartProduct) {
+      const wp = body.walmartProduct;
+      if (typeof wp.url !== "string" || !wp.url.trim()) {
+        return NextResponse.json({ ok: false, reason: "Invalid Walmart product payload." }, { status: 400 });
+      }
+      const alertPrice = Number(wp.alertPrice);
+      const result = await addWalmartToWatchlist({
+        url: wp.url,
+        alertPrice: Number.isFinite(alertPrice) ? alertPrice : null,
+      });
+      return NextResponse.json(result, { status: result.ok ? 201 : 400 });
+    }
 
     // Target-catalog path: a product identified by its Target TCIN + direct URL
     // (usually no TCGPlayer counterpart). Added with the TCIN pre-filled so the

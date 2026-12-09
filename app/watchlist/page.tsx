@@ -4,7 +4,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import { ExternalLink, Loader2, RefreshCw, Search, Star, X } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { addToWatchlist, getWatchlist, removeFromWatchlist, WatchlistItem } from "@/lib/watchlist";
+import { addToWatchlist, addWalmartToWatchlist, getWatchlist, removeFromWatchlist, WatchlistItem } from "@/lib/watchlist";
 
 type StockHit = {
   itemId: string;
@@ -38,6 +38,25 @@ const statusStyle = {
   unknown: "bg-gray-800 border-gray-700 text-gray-400",
 } as const;
 
+// Retailer monogram badges, matched to the /bot terminal skin.
+const retailerBadge = {
+  target: { label: "T", cls: "bg-gray-800 border-gray-700 text-gray-300" },
+  pokemoncenter: { label: "PC", cls: "bg-blue-950/60 border-blue-800/60 text-blue-300" },
+  walmart: { label: "W", cls: "bg-yellow-950/60 border-yellow-800/60 text-yellow-300" },
+} as const;
+
+// Rough retail caps suggested from the product URL slug so the alert price
+// field starts near the right number (exact value stays editable).
+function suggestAlertPrice(url: string): string {
+  const u = url.toLowerCase();
+  if (u.includes("ultra-premium")) return "179.99";
+  if (u.includes("elite-trainer")) return "49.99";
+  if (u.includes("booster-bundle")) return "26.94";
+  if (u.includes("booster-box")) return "161.64";
+  if (u.includes("booster") || u.includes("pack")) return "4.49";
+  return "";
+}
+
 export default function WatchlistPage() {
   const [items, setItems] = useState<WatchlistItem[]>([]);
   const [query, setQuery] = useState("");
@@ -47,6 +66,10 @@ export default function WatchlistPage() {
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<StatusPayload>({ prices: {}, nowInStock: [], target: [] });
+  const [wmUrl, setWmUrl] = useState("");
+  const [wmPrice, setWmPrice] = useState("");
+  const [wmAdding, setWmAdding] = useState(false);
+  const [wmError, setWmError] = useState<string | null>(null);
 
   const refreshStatus = useCallback(async () => {
     setRefreshing(true);
@@ -86,6 +109,22 @@ export default function WatchlistPage() {
       setError(result.reason);
     }
     setAdding(false);
+  }
+
+  async function submitWalmart(event: FormEvent) {
+    event.preventDefault();
+    if (!wmUrl.trim() || wmAdding) return;
+    setWmAdding(true);
+    setWmError(null);
+    const result = await addWalmartToWatchlist({ url: wmUrl, alertPrice: Number(wmPrice) });
+    if (result.ok) {
+      setItems(current => [result.item, ...current]);
+      setWmUrl("");
+      setWmPrice("");
+    } else {
+      setWmError(result.reason);
+    }
+    setWmAdding(false);
   }
 
   async function remove(id: string) {
@@ -150,7 +189,52 @@ export default function WatchlistPage() {
           </button>
         </div>
         {error && <p className="text-red-400 text-xs mt-2" role="alert">{error}</p>}
-        <p className="text-gray-600 text-xs mt-2">Only products verified by TCGPlayer name match, live market price, and live image can be added.</p>
+        <p className="text-gray-600 text-xs mt-2">Only products verified by TCGplayer name match, live market price, and live image can be added.</p>
+      </form>
+
+      <form onSubmit={submitWalmart} className="bg-gray-900 border border-yellow-900/40 rounded-xl p-4 sm:p-5">
+        <label htmlFor="watchlist-walmart-url" className="block text-sm font-semibold text-white mb-2">
+          Add a Walmart product
+          <span className="ml-2 inline-flex items-center justify-center w-5 h-5 text-[9px] font-bold rounded bg-yellow-950/60 border border-yellow-800/60 text-yellow-300 align-middle">W</span>
+        </label>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            id="watchlist-walmart-url"
+            value={wmUrl}
+            onChange={event => {
+              setWmUrl(event.target.value);
+              if (!wmPrice) setWmPrice(suggestAlertPrice(event.target.value));
+            }}
+            placeholder="https://www.walmart.com/ip/product-name/12345678"
+            disabled={wmAdding}
+            className="flex-1 min-w-0 bg-gray-950 border border-gray-800 rounded-lg px-4 py-2.5 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-yellow-400/50 disabled:opacity-60"
+          />
+          <div className="relative sm:w-44">
+            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500 text-sm">$</span>
+            <input
+              id="watchlist-walmart-price"
+              value={wmPrice}
+              onChange={event => setWmPrice(event.target.value)}
+              placeholder="26.94"
+              inputMode="decimal"
+              disabled={wmAdding}
+              className="w-full bg-gray-950 border border-gray-800 rounded-lg pl-7 pr-4 py-2.5 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-yellow-400/50 disabled:opacity-60"
+              aria-label="Alert at or below this price"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={wmAdding || !wmUrl.trim() || !supabase}
+            className="flex items-center justify-center gap-2 bg-yellow-400 hover:bg-yellow-300 text-gray-950 text-sm font-bold px-5 py-2.5 rounded-lg transition-colors disabled:opacity-50"
+          >
+            {wmAdding ? <Loader2 size={16} className="animate-spin" /> : <Star size={16} />}
+            {wmAdding ? "Checking…" : "Watch on Walmart"}
+          </button>
+        </div>
+        {wmError && <p className="text-red-400 text-xs mt-2" role="alert">{wmError}</p>}
+        <p className="text-gray-600 text-xs mt-2">
+          Paste the full product URL from your browser — the bot machine polls it every 2 minutes and alerts at or below your price, ignoring scalped marketplace listings.
+        </p>
       </form>
 
       {loading ? (
@@ -189,7 +273,15 @@ export default function WatchlistPage() {
                     {item.imageUrl ? <Image src={item.imageUrl} alt={item.productName} fill className="object-contain" sizes="96px" /> : null}
                   </div>
                   <div className="min-w-0">
-                    <span className="inline-flex bg-gray-800 border border-gray-700 text-gray-400 text-[10px] font-semibold rounded-full px-2 py-0.5 mb-2">{item.productType ?? "Sealed Product"}</span>
+                    <div className="flex items-center gap-1.5 mb-2">
+                      <span className="inline-flex bg-gray-800 border border-gray-700 text-gray-400 text-[10px] font-semibold rounded-full px-2 py-0.5">{item.productType ?? "Sealed Product"}</span>
+                      <span
+                        title={item.retailer === "walmart" ? "Walmart — watched by the bot" : item.retailer === "pokemoncenter" ? "Pokémon Center — watched by the bot" : "Target — watched by the bot"}
+                        className={`inline-flex items-center justify-center min-w-[20px] h-5 text-[9px] font-bold rounded border ${retailerBadge[item.retailer as keyof typeof retailerBadge]?.cls ?? retailerBadge.target.cls}`}
+                      >
+                        {retailerBadge[item.retailer as keyof typeof retailerBadge]?.label ?? "T"}
+                      </span>
+                    </div>
                     <h2 className="text-white text-sm font-semibold leading-snug">{item.productName}</h2>
                   </div>
                 </div>
@@ -222,6 +314,23 @@ export default function WatchlistPage() {
                     <div className="flex items-center justify-between gap-2 text-xs">
                       <span className="text-gray-400">Target ghost stock</span>
                       <span className={`${statusStyle[target?.status ?? "unknown"]} border rounded-full px-2 py-0.5`}>{target?.status === "in-stock" ? "In stock" : target?.status === "out-of-stock" ? "Out of stock" : "Unknown"}</span>
+                    </div>
+                  )}
+                  {item.retailer === "walmart" && (
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-gray-400">Walmart monitor</span>
+                      {item.targetUrl ? (
+                        <a
+                          href={item.targetUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-yellow-300 border border-yellow-800/60 bg-yellow-950/60 rounded-full px-2 py-0.5 hover:border-yellow-600"
+                        >
+                          Watching <ExternalLink size={10} />
+                        </a>
+                      ) : (
+                        <span className="text-gray-500 border border-gray-700 bg-gray-800 rounded-full px-2 py-0.5">No URL</span>
+                      )}
                     </div>
                   )}
                 </div>

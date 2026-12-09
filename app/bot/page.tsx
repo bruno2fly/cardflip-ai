@@ -1016,11 +1016,16 @@ export default function BotPage() {
               {t.retailer === "pokemoncenter" && (
                 <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-blue-950/60 text-blue-300 border border-blue-800/60">Pokémon Center</span>
               )}
+              {t.retailer === "walmart" && (
+                <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-yellow-950/60 text-yellow-300 border border-yellow-800/60">Walmart</span>
+              )}
               <button
                 onClick={() => buyNow(t)}
-                disabled={busyTcin === t.tcin || t.retailer === "pokemoncenter"}
+                disabled={busyTcin === t.tcin || t.retailer === "pokemoncenter" || t.retailer === "walmart"}
                 title={t.retailer === "pokemoncenter"
                   ? "Pokémon Center auto-buy coming soon — this one is alerts-only for now"
+                  : t.retailer === "walmart"
+                  ? "Walmart is alert-only — check out in the Walmart app when it pings you"
                   : "Queue a manual order — the bot buys this now"}
                 className="flex-shrink-0 flex items-center gap-1 bg-yellow-950/60 hover:bg-yellow-900/60 disabled:opacity-50 text-yellow-300 border border-yellow-800/60 text-xs font-semibold px-2.5 py-1.5 rounded-lg transition-colors"
               >
@@ -1065,12 +1070,16 @@ export default function BotPage() {
                   {o.price != null && <span className="text-gray-400 font-normal">· ${Number(o.price).toFixed(2)}</span>}
                 </div>
                 <div className="text-[11px] text-gray-500 mt-0.5">
-                  {o.source === "auto" ? "auto" : "manual"} · {timeAgo(o.createdAt)}
+                  {o.source === "auto" ? "auto" : "manual"} · {o.retailer ?? "target"} · {timeAgo(o.createdAt)}
                   {o.error ? ` · ${o.error}` : ""}
                 </div>
               </div>
               <a
-                href={`https://www.target.com/p/-/A-${o.tcin}`}
+                href={o.retailer === "walmart"
+                  ? `https://www.walmart.com/ip/${o.tcin}`
+                  : o.retailer === "pokemoncenter"
+                  ? `https://www.pokemoncenter.com/product/${o.tcin}`
+                  : `https://www.target.com/p/-/A-${o.tcin}`}
                 target="_blank"
                 rel="noreferrer"
                 className="flex-shrink-0 text-gray-500 hover:text-gray-300"
