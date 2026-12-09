@@ -209,14 +209,51 @@ export type BotStatus = {
   online: boolean;
   profileReady: boolean;
   version: string | null;
+  selftest: WalmartSelftest | null;
 };
+
+export type WalmartSelftest = {
+  ranAt: string;
+  machine: string | null;
+  version: string | null;
+  passed: number;
+  failed: number;
+  skipped: number;
+  results: Array<{ id: string; category: string; status: string; detail: string }>;
+};
+
+function normalizeSelftest(v: unknown): WalmartSelftest | null {
+  if (!v || typeof v !== "object") return null;
+  const r = v as Record<string, unknown>;
+  const results = Array.isArray(r.results)
+    ? (r.results as Array<Record<string, unknown>>)
+        .filter((x) => !!x && typeof x === "object")
+        .map((x) => ({
+          id: String(x.id ?? ""),
+          category: String(x.category ?? ""),
+          status: String(x.status ?? ""),
+          detail: String(x.detail ?? ""),
+        }))
+        .filter((x) => x.id)
+    : [];
+  if (!results.length || !r.ranAt) return null;
+  return {
+    ranAt: String(r.ranAt),
+    machine: typeof r.machine === "string" ? r.machine : null,
+    version: typeof r.version === "string" ? r.version : null,
+    passed: Number(r.passed ?? results.filter((x) => x.status === "pass").length) || 0,
+    failed: Number(r.failed ?? 0) || 0,
+    skipped: Number(r.skipped ?? 0) || 0,
+    results,
+  };
+}
 
 /** All registered bots (one row per machine — multi-bot support). */
 export async function listBots(): Promise<BotStatus[]> {
   if (!supabase) return [];
   const { data, error } = await supabase
     .from("bot_config")
-    .select("id, agent_machine, agent_heartbeat, agent_profile_ready, agent_version")
+    .select("id, agent_machine, agent_heartbeat, agent_profile_ready, agent_version, walmart_selftest")
     .order("id", { ascending: true });
   if (error || !data) return [];
   return (data as Array<Record<string, unknown>>).map((r) => ({
@@ -226,5 +263,14 @@ export async function listBots(): Promise<BotStatus[]> {
     online: !!(r.agent_heartbeat) && Date.now() - new Date(String(r.agent_heartbeat)).getTime() < BOT_ONLINE_WINDOW_MS,
     profileReady: Boolean(r.agent_profile_ready),
     version: (r.agent_version as string | null) ?? null,
+    selftest: normalizeSelftest(r.walmart_selftest),
   }));
+}
+
+/** The most recent self-test any machine has reported (dashboard panel). */
+export function latestSelftest(bots: BotStatus[]): WalmartSelftest | null {
+  const all = bots.map((b) => b.selftest).filter((s): s is WalmartSelftest => !!s);
+  if (!all.length) return null;
+  all.sort((a, b) => new Date(b.ranAt).getTime() - new Date(a.ranAt).getTime());
+  return all[0];
 }

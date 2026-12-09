@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
-import { getBotConfig, listBotOrders, agentIsOnline, activeDropWindow, listBots } from "@/lib/bot";
+import { getBotConfig, listBotOrders, agentIsOnline, activeDropWindow, listBots, latestSelftest } from "@/lib/bot";
 
 export const dynamic = "force-dynamic";
 
@@ -68,5 +68,6 @@ export async function GET() {
     targets,
     targetsWarning,
     bots,
+    walmartSelftest: latestSelftest(bots),
   });
 }

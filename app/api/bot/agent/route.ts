@@ -321,6 +321,43 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, recorded: n });
   }
 
+  // -- walmart-selftest (dry-run validation results from a machine) ---------
+  // walmart_selftest.py --report posts its check results here. The dashboard
+  // renders them in the Walmart Fleet section. Validation only — this action
+  // never touches orders, members, or the arm switch.
+  if (action === "walmart-selftest") {
+    const raw = Array.isArray(body.results) ? body.results : [];
+    const results = raw
+      .filter((r): r is Record<string, unknown> => !!r && typeof r === "object")
+      .slice(0, 60)
+      .map((r) => ({
+        id: String(r.id ?? "").slice(0, 40),
+        category: String(r.category ?? "").slice(0, 40),
+        status: ["pass", "fail", "skipped"].includes(String(r.status)) ? String(r.status) : "fail",
+        detail: typeof r.detail === "string" ? r.detail.slice(0, 400) : "",
+      }))
+      .filter((r) => r.id);
+    if (!results.length) return NextResponse.json({ error: "results required" }, { status: 400 });
+    const passed = results.filter((r) => r.status === "pass").length;
+    const failed = results.filter((r) => r.status === "fail").length;
+    const skipped = results.filter((r) => r.status === "skipped").length;
+    const payload = {
+      ranAt: new Date().toISOString(),
+      machine: typeof body.machine === "string" ? body.machine.slice(0, 120) : null,
+      version: typeof body.version === "string" ? body.version.slice(0, 60) : null,
+      passed,
+      failed,
+      skipped,
+      results,
+    };
+    const { error } = await supabase
+      .from("bot_config")
+      .update({ walmart_selftest: payload })
+      .eq("id", botId);
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ ok: true, stored: results.length });
+  }
+
   // -- enrich (monitors fill in name/image/price for their retailer's rows) ----
   if (action === "enrich") {
     const sku = typeof body.sku === "string" ? body.sku : null;

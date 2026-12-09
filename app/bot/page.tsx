@@ -120,6 +120,15 @@ type Snapshot = {
   targets: Array<Target & { retailer?: string | null; sku?: string | null; members?: string[] | null }>;
   targetsWarning: string | null;
   bots?: Array<{ id: number; machine: string | null; heartbeat: string | null; online: boolean; profileReady: boolean; version: string | null }>;
+  walmartSelftest?: {
+    ranAt: string;
+    machine: string | null;
+    version: string | null;
+    passed: number;
+    failed: number;
+    skipped: number;
+    results: Array<{ id: string; category: string; status: string; detail: string }>;
+  } | null;
 };
 
 /* ---- walmart fleet module ---- */
@@ -282,6 +291,7 @@ export default function BotPage() {
   const [wmMsg, setWmMsg] = useState<string | null>(null);
   const [wmCheckBusy, setWmCheckBusy] = useState(false);
   const [wmAssignOpen, setWmAssignOpen] = useState<string | null>(null);
+  const [wmTestOpen, setWmTestOpen] = useState(false);
 
   /* ---- drops radar state ---- */
   const [events, setEvents] = useState<RadarEvent[] | null>(null);
@@ -1356,6 +1366,63 @@ export default function BotPage() {
             );
           })}
         </div>
+
+        {/* system readiness + validation results (self-test evidence) */}
+        {(() => {
+          const st = snap?.walmartSelftest ?? null;
+          const lastDoctor = wmMembers.map(m => m.status?.checkedAt ?? "").filter(Boolean).sort().reverse()[0] ?? null;
+          const online = (snap?.bots ?? []).some(b => b.online);
+          const armed = snap?.config?.armed ?? false;
+          return (
+            <div className="bg-gray-900 border border-gray-800 rounded-xl px-4 py-3">
+              <div className="text-[11px] text-gray-500 uppercase tracking-widest mb-2">System readiness</div>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+                <span className={online ? "text-green-300" : "text-red-300"}>{online ? "● agent online" : "● agent offline"}</span>
+                <span className={armed ? "text-yellow-300" : "text-gray-500"}>{armed ? "CardFlip armed" : "CardFlip disarmed"}</span>
+                <span className="text-gray-400">auto-place: per-machine switch (walmart_overrides.json)</span>
+                {lastDoctor
+                  ? <span className="text-gray-500">last health check {timeAgo(lastDoctor)}</span>
+                  : <span className="text-gray-600">no health check yet</span>}
+              </div>
+              {st ? (
+                <div className="mt-3 border-t border-gray-800 pt-3">
+                  <div className="flex items-center justify-between">
+                    <div className="text-[11px] text-gray-500 uppercase tracking-widest">
+                      Validation {timeAgo(st.ranAt)}{st.machine ? ` · ${st.machine}` : ""}
+                    </div>
+                    <button onClick={() => setWmTestOpen(!wmTestOpen)}
+                      className="text-[11px] text-blue-400 hover:text-blue-300">
+                      {wmTestOpen ? "hide" : "show"} checks
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-4 text-sm mt-1">
+                    <span className={st.failed > 0 ? "text-red-300" : "text-green-300"}>{st.passed} passed</span>
+                    <span className={st.failed > 0 ? "text-red-300" : "text-gray-500"}>{st.failed} failed</span>
+                    <span className="text-gray-500">{st.skipped} skipped (machine-only)</span>
+                  </div>
+                  {wmTestOpen && (
+                    <div className="mt-2 space-y-1 max-h-64 overflow-y-auto">
+                      {st.results.map(r => (
+                        <div key={r.id} className="text-[11px] flex gap-2 items-baseline">
+                          <span className={r.status === "pass" ? "text-green-400" : r.status === "fail" ? "text-red-400" : "text-gray-500"}>
+                            {r.status.toUpperCase()}
+                          </span>
+                          <span className="text-gray-300 font-mono">{r.id}</span>
+                          <span className="text-gray-600">{r.category}</span>
+                          <span className="text-gray-500 truncate">{r.detail}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="mt-3 border-t border-gray-800 pt-2 text-[11px] text-gray-600">
+                  No validation run yet — run <span className="font-mono text-gray-500">python3 walmart_selftest.py --report</span> on the Mac.
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* walmart analytics — derived from the order feed */}
         {(() => {
