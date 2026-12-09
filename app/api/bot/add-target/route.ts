@@ -38,7 +38,61 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "invalid JSON" }, { status: 400 });
   }
 
-  const retailer = body.retailer === "pokemoncenter" ? "pokemoncenter" : "target";
+  const retailer = body.retailer === "pokemoncenter" ? "pokemoncenter" : body.retailer === "walmart" ? "walmart" : "target";
+
+  // Walmart items: keyed by retailer_sku (the numeric item ID) with the FULL
+  // slug URL required (short /ip/<id> links always hit Walmart's robot wall).
+  // auto_buy is forced ON because the bridge only syncs auto_buy rows to the
+  // machines — for Walmart that flag means "watch it", not "place an order"
+  // (Walmart is alert-only; the buyer never runs against these rows).
+  if (retailer === "walmart") {
+    const url = typeof body.url === "string" ? body.url.trim() : "";
+    const urlMatch = url.match(/^https:\/\/www\.walmart\.com\/ip\/[^/?#]+\/(\d+)/);
+    if (!urlMatch) {
+      return NextResponse.json({ error: "Full Walmart product URL required — it looks like walmart.com/ip/product-name/12345678." }, { status: 400 });
+    }
+    const itemId = urlMatch[1];
+    const name = typeof body.name === "string" && body.name.trim() ? body.name.trim().slice(0, 300) : `Walmart item ${itemId}`;
+    const msrpNum = Number(body.msrp);
+    const msrp = Number.isFinite(msrpNum) && msrpNum > 0 ? msrpNum : null;
+    if (msrp === null) {
+      return NextResponse.json({ error: "msrp (alert price) required — alerts only fire at or below it" }, { status: 400 });
+    }
+    const imageUrl = typeof body.imageUrl === "string" && body.imageUrl.startsWith("http") ? body.imageUrl : null;
+    const now = new Date().toISOString();
+    const row = {
+      product_name: name,
+      msrp,
+      target_tcin: null,
+      retailer,
+      retailer_sku: itemId,
+      target_url: url,
+      image_url: imageUrl,
+      auto_buy: true,
+      source: "web-add",
+      updated_at: now,
+    };
+    const existing = await supabase
+      .from("watchlist")
+      .select("id")
+      .eq("retailer", "walmart")
+      .eq("retailer_sku", itemId)
+      .maybeSingle();
+    if (existing.error) {
+      return NextResponse.json({ error: `lookup failed: ${existing.error.message}` }, { status: 500 });
+    }
+    let saved;
+    if (existing.data) {
+      saved = await supabase.from("watchlist").update(row).eq("id", existing.data.id).select("id, product_name, msrp, auto_buy").single();
+    } else {
+      saved = await supabase.from("watchlist").insert({ ...row, id: crypto.randomUUID(), added_at: now }).select("id, product_name, msrp, auto_buy").single();
+    }
+    if (saved.error) {
+      return NextResponse.json({ error: `save failed: ${saved.error.message}` }, { status: 500 });
+    }
+    return NextResponse.json({ ok: true, updated: Boolean(existing.data), target: saved.data });
+  }
+
 
   // Pokémon Center items: keyed by retailer_sku (e.g. 10-10242-101), no TCIN.
   // The name can be empty — the machine's pc_monitor enriches the row (name,

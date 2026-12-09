@@ -126,7 +126,7 @@ type ResolvedProduct = {
   imageUrl: string | null;
   availability: "in-stock" | "out-of-stock" | "preorder" | "unknown" | null;
   url: string;
-  source: "redsky" | "product-page" | "unresolved";
+  source: "redsky" | "product-page" | "unresolved" | "pokemoncenter" | "pokemoncenter-manual" | "walmart" | "walmart-manual";
 };
 
 /* ---- drops radar ---- */
@@ -219,7 +219,7 @@ export default function BotPage() {
 
   /* ---- add-any-product flow state ---- */
   const [addInput, setAddInput] = useState("");
-  const [addRetailer, setAddRetailer] = useState<"target" | "pokemoncenter">("target");
+  const [addRetailer, setAddRetailer] = useState<"target" | "pokemoncenter" | "walmart">("target");
   const [addBusy, setAddBusy] = useState(false);
   const [addPreview, setAddPreview] = useState<ResolvedProduct | null>(null);
   const [addNote, setAddNote] = useState<string | null>(null);
@@ -396,6 +396,7 @@ export default function BotPage() {
     if (!addPreview) return;
     setAdding(true);
     setAddMsg(null);
+    const wm = addPreview.source === "walmart" || addPreview.source === "walmart-manual";
     try {
       const res = await fetch("/api/bot/add-target", {
         method: "POST",
@@ -404,16 +405,20 @@ export default function BotPage() {
           tcin: addPreview.tcin,
           name: addName,
           msrp: Number(addCap),
-          autoBuy: addAutoBuy,
+          autoBuy: wm ? true : addAutoBuy,
           imageUrl: addPreview.imageUrl,
           url: addPreview.url,
-          retailer: addPreview.source?.startsWith("pokemoncenter") ? "pokemoncenter" : "target",
-          sku: addPreview.source?.startsWith("pokemoncenter") ? addPreview.tcin : undefined,
+          retailer: addPreview.source?.startsWith("pokemoncenter") ? "pokemoncenter"
+            : wm ? "walmart"
+            : "target",
+          sku: addPreview.source?.startsWith("pokemoncenter") || wm ? addPreview.tcin : undefined,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
-      setAddMsg(data.updated
+      setAddMsg(wm
+        ? `${data.updated ? "Updated" : "Watching"} ${addName} — alert at or below $${Number(addCap).toFixed(2)}. The Walmart monitor picks it up on its next sync.`
+        : data.updated
         ? `Updated ${addName} — cap $${Number(addCap).toFixed(2)}, auto-buy ${addAutoBuy ? "ON" : "off"}`
         : `Armed ${addName} — cap $${Number(addCap).toFixed(2)}, auto-buy ${addAutoBuy ? "ON" : "off"}. The bot picks it up on its next sync.`);
       setAddInput("");
@@ -540,6 +545,10 @@ export default function BotPage() {
 
   const online = snap?.agentOnline ?? false;
   const armed = snap?.config?.armed ?? false;
+
+  // Walmart lookups flow through the same preview card but read differently:
+  // alert-only, item ID instead of TCIN.
+  const wmPreview = addPreview?.source === "walmart" || addPreview?.source === "walmart-manual";
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -688,7 +697,7 @@ export default function BotPage() {
           <PackagePlus size={13} /> Add Any Product
         </h2>
         <div className="flex gap-1.5">
-          {(["target", "pokemoncenter"] as const).map(r => (
+          {(["target", "pokemoncenter", "walmart"] as const).map(r => (
             <button
               key={r}
               onClick={() => setAddRetailer(r)}
@@ -698,7 +707,7 @@ export default function BotPage() {
                   : "bg-gray-800 text-gray-400 border-gray-700 hover:text-gray-200"
               }`}
             >
-              {r === "target" ? "Target" : "Pokémon Center"}
+              {r === "target" ? "Target" : r === "pokemoncenter" ? "Pokémon Center" : "Walmart"}
             </button>
           ))}
         </div>
@@ -708,7 +717,9 @@ export default function BotPage() {
               type="text"
               placeholder={addRetailer === "target"
                 ? "Paste any target.com product link (…/A-12345678) or a TCIN"
-                : "Paste a pokemoncenter.com product link (…/product/10-10242-101) or the code"}
+                : addRetailer === "pokemoncenter"
+                ? "Paste a pokemoncenter.com product link (…/product/10-10242-101) or the code"
+                : "Paste a full walmart.com product link (…/ip/product-name/12345678)"}
               value={addInput}
               onChange={e => setAddInput(e.target.value)}
               onKeyDown={e => { if (e.key === "Enter" && addInput.trim()) lookupProduct(); }}
@@ -742,7 +753,7 @@ export default function BotPage() {
                         {AVAILABILITY_BADGE[addPreview.availability].label}
                       </span>
                     ) : null}
-                    <span className="text-[10px] text-gray-500">TCIN {addPreview.tcin}</span>
+                    <span className="text-[10px] text-gray-500">{wmPreview ? `Item ${addPreview.tcin}` : `TCIN ${addPreview.tcin}`}</span>
                   </div>
                   <a
                     href={addPreview.url}
@@ -757,7 +768,7 @@ export default function BotPage() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 <div>
                   <label className="text-[10px] uppercase tracking-widest text-gray-500 block mb-1">
-                    Name {addPreview.name ? "(editable)" : "(required — lookup was blocked)"}
+                    Name {addPreview.name ? "(editable)" : wmPreview || addPreview.source?.startsWith("pokemoncenter") ? "(optional — the monitor fills it in)" : "(required — lookup was blocked)"}
                   </label>
                   <input
                     type="text"
@@ -769,7 +780,7 @@ export default function BotPage() {
                 </div>
                 <div>
                   <label className="text-[10px] uppercase tracking-widest text-gray-500 block mb-1">
-                    Price cap $ — the bot NEVER buys above this
+                    {wmPreview ? "Alert price $ — pings at or below this" : "Price cap $ — the bot NEVER buys above this"}
                   </label>
                   <input
                     type="number"
@@ -783,6 +794,11 @@ export default function BotPage() {
                 </div>
               </div>
               <div className="flex items-center justify-between gap-3 flex-wrap">
+                {wmPreview ? (
+                  <span className="flex items-center gap-2 text-xs text-yellow-300/90">
+                    <Bell size={13} /> Walmart is alert-only — you get pinged, then check out in the Walmart app
+                  </span>
+                ) : (
                 <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer select-none">
                   <button
                     onClick={() => setAddAutoBuy(v => !v)}
@@ -794,9 +810,10 @@ export default function BotPage() {
                   </button>
                   Auto-buy {addAutoBuy ? "ON — bot buys it when it drops" : "off — alerts only"}
                 </label>
+                )}
                 <button
                   onClick={addToBot}
-                  disabled={adding || !(Number(addCap) > 0) || (addPreview.source?.startsWith("pokemoncenter") !== true && !addName.trim())}
+                  disabled={adding || !(Number(addCap) > 0) || (addPreview.source?.startsWith("pokemoncenter") !== true && !wmPreview && !addName.trim())}
                   className="flex items-center gap-1.5 bg-green-950/60 hover:bg-green-900/60 disabled:opacity-50 text-green-300 border border-green-800/60 text-xs font-semibold px-4 py-2 rounded-lg transition-colors"
                 >
                   {adding ? <Loader2 size={13} className="animate-spin" /> : <Zap size={13} />} Add to bot
@@ -994,7 +1011,7 @@ export default function BotPage() {
         <div className="bg-gray-900 border border-gray-800 rounded-xl divide-y divide-gray-800/70">
           {(snap?.targets ?? []).length === 0 && (
             <div className="px-4 py-3 text-gray-500 text-sm">
-              Nothing armed yet — paste any Target link above and the bot can hunt it.
+              Nothing armed yet — paste any Target, Pokémon Center, or Walmart link above and the bot can hunt it.
             </div>
           )}
           {(snap?.targets ?? []).map(t => (

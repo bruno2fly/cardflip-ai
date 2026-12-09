@@ -60,7 +60,7 @@ type Resolved = {
   imageUrl: string | null;
   availability: "in-stock" | "out-of-stock" | "preorder" | "unknown" | null;
   url: string;
-  source: "redsky" | "product-page" | "unresolved" | "pokemoncenter" | "pokemoncenter-manual";
+  source: "redsky" | "product-page" | "unresolved" | "pokemoncenter" | "pokemoncenter-manual" | "walmart" | "walmart-manual";
 };
 
 /** Strategy 1: RedSky product summary (the same API the DropBot monitor polls). */
@@ -247,6 +247,68 @@ async function viaPokemonCenter(sku: string): Promise<Resolved | null> {
   }
 }
 
+/**
+ * Walmart: full slug URLs (walmart.com/ip/<name>/<itemId>) — bare /ip/<id>
+ * URLs always hit Walmart's robot wall, so only the full browser URL is
+ * accepted here. Walmart challenges datacenter IPs (Akamai TLS
+ * fingerprinting), so from Vercel this usually falls through to the manual
+ * fallback — the bot machine's walmart_monitor enriches the row from a
+ * successful poll anyway.
+ */
+function extractWalmartItem(input: string): { itemId: string; url: string } | null {
+  const trimmed = input.trim();
+  const m = trimmed.match(/^https:\/\/www\.walmart\.com\/ip\/[^/?#]+\/(\d+)/);
+  if (m) return { itemId: m[1], url: trimmed };
+  return null;
+}
+
+async function viaWalmart(url: string, itemId: string): Promise<Resolved | null> {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 8000);
+    const res = await fetch(url, {
+      headers: {
+        "user-agent": UA,
+        accept: "text/html,application/xhtml+xml",
+        "accept-language": "en-US,en;q=0.9",
+      },
+      signal: ctrl.signal,
+      cache: "no-store",
+    });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    const html = await res.text();
+    if (html.length < 20000 || html.includes("Robot or human")) return null;
+    const m = html.match(/<script id="__NEXT_DATA__" type="application\/json"[^>]*>([\s\S]*?)<\/script>/);
+    if (!m) return null;
+    const data: unknown = JSON.parse(m[1]);
+    const found: Record<string, unknown>[] = [];
+    const walk = (o: unknown): void => {
+      if (found.length > 0 || !o || typeof o !== "object") return;
+      const rec = o as Record<string, unknown>;
+      if ("availabilityStatus" in rec) { found.push(rec); return; }
+      for (const v of Object.values(rec)) walk(v);
+    };
+    walk(data);
+    const node = found[0];
+    if (!node) return null;
+    const price = (node.priceInfo as { currentPrice?: { price?: unknown } } | undefined)?.currentPrice?.price;
+    const image = (node.imageInfo as { thumbnailUrl?: unknown } | undefined)?.thumbnailUrl;
+    const avail = String(node.availabilityStatus ?? "").toUpperCase();
+    return {
+      tcin: itemId,
+      name: typeof node.name === "string" ? node.name : null,
+      price: typeof price === "number" ? price : null,
+      imageUrl: typeof image === "string" ? image : null,
+      availability: avail === "IN_STOCK" ? "in-stock" : avail === "OUT_OF_STOCK" ? "out-of-stock" : avail === "NOT_AVAILABLE" ? "out-of-stock" : "unknown",
+      url,
+      source: "walmart",
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function POST(req: NextRequest) {
   let body: { url?: unknown; tcin?: unknown };
   try {
@@ -282,6 +344,35 @@ export async function POST(req: NextRequest) {
         source: "pokemoncenter-manual",
       } satisfies Resolved,
       note: "Pokémon Center blocks server lookups — type the name and price cap; the bot machine fills in the details on its next sync.",
+    });
+  }
+
+  // Walmart full-slug URLs — they never contain a Target TCIN.
+  if (/walmart\.com\/ip\//i.test(input)) {
+    const item = extractWalmartItem(input);
+    if (!item) {
+      return NextResponse.json(
+        { error: "Paste the FULL Walmart product URL — it looks like walmart.com/ip/product-name/12345678 (short /ip/12345678 links never work)." },
+        { status: 400 },
+      );
+    }
+    const viaWm = await viaWalmart(item.url, item.itemId);
+    if (viaWm && viaWm.name) return NextResponse.json({ ok: true, product: viaWm });
+    // Walmart challenged the server fetch (expected from Vercel) — hand back
+    // the item so the UI offers a manual add; walmart_monitor enriches the
+    // row on its first successful poll from the bot machine.
+    return NextResponse.json({
+      ok: true,
+      product: {
+        tcin: item.itemId,
+        name: null,
+        price: null,
+        imageUrl: null,
+        availability: null,
+        url: item.url,
+        source: "walmart-manual",
+      } satisfies Resolved,
+      note: "Walmart blocked the server lookup — type the name and alert price; the bot machine fills in the details on its next poll.",
     });
   }
 
