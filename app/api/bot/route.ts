@@ -31,7 +31,7 @@ export async function GET() {
     let rows: Record<string, unknown>[] | null = null;
     const q = await supabase
       .from("watchlist")
-      .select("product_name, target_tcin, msrp, auto_buy, image_url, target_url, retailer, retailer_sku")
+      .select("product_name, target_tcin, msrp, auto_buy, image_url, target_url, retailer, retailer_sku, walmart_members")
       .or("target_tcin.not.is.null,retailer.not.is.null")
       .order("added_at", { ascending: false });
     let warning: string | null = null;
@@ -56,6 +56,7 @@ export async function GET() {
       autoBuy: Boolean(r.auto_buy),
       imageUrl: (r.image_url as string | null) ?? null,
       url: (r.target_url as string | null) ?? null,
+      members: Array.isArray(r.walmart_members) ? (r.walmart_members as string[]).filter((m): m is string => typeof m === "string") : null,
     }));
   }
 

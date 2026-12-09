@@ -80,7 +80,20 @@ export async function POST(req: NextRequest) {
       .select("armed")
       .eq("id", 1)
       .single();
-    return NextResponse.json({ ok: true, armed: cfg?.armed ?? false });
+    // Walmart module: the Mac merges the member registry (credential-free)
+    // into its local walmart_members.json on every heartbeat, and a one-shot
+    // doctor flag from the dashboard asks it to run walmart_doctor.py now.
+    let walmartMembers: Array<Record<string, unknown>> = [];
+    let runDoctor = false;
+    try {
+      const sync = await import("@/lib/walmartMembers");
+      const members = await sync.listWalmartMembers();
+      walmartMembers = sync.memberSyncPayload(members) as Array<Record<string, unknown>>;
+      runDoctor = await sync.takeDoctorRequest(botId);
+    } catch {
+      // walmart_members table missing (migration pending) — heartbeat still works
+    }
+    return NextResponse.json({ ok: true, armed: cfg?.armed ?? false, walmartMembers, runDoctor });
   }
 
   // -- config (arm state + auto-buy targets) ---------------------------------
@@ -99,7 +112,7 @@ export async function POST(req: NextRequest) {
     // and the PC monitor watches the pokemoncenter ones.
     const { data: rows, error } = await supabase
       .from("watchlist")
-      .select("product_name, target_tcin, target_url, msrp, auto_buy, retailer, retailer_sku")
+      .select("product_name, target_tcin, target_url, msrp, auto_buy, retailer, retailer_sku, walmart_members")
       .or("target_tcin.not.is.null,retailer_sku.not.is.null");
     if (error) {
       const { data: fallback } = await supabase
@@ -144,6 +157,12 @@ export async function POST(req: NextRequest) {
           msrp: row.msrp,
           retailer,
           sku,
+          // Walmart module: which members fire for this target (null/empty = all)
+          members: Array.isArray((r as { walmart_members?: unknown }).walmart_members)
+            ? ((r as { walmart_members?: unknown[] }).walmart_members as string[]).filter(
+                (m): m is string => typeof m === "string",
+              )
+            : null,
         };
       });
     // Drop windows + armed are GLOBAL (row 1): all bots hunt the same
@@ -273,6 +292,33 @@ export async function POST(req: NextRequest) {
     const { error } = await supabase.from("bot_orders").insert(insert);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     return NextResponse.json({ ok: true });
+  }
+
+  // -- walmart-members-report (bridge posts fleet doctor results) ------------
+  if (action === "walmart-members-report") {
+    const raw = Array.isArray(body.members) ? body.members : [];
+    const checkedAt = typeof body.checkedAt === "string" ? body.checkedAt : new Date().toISOString();
+    let n = 0;
+    try {
+      const sync = await import("@/lib/walmartMembers");
+      const reports = raw
+        .filter((m): m is Record<string, unknown> => !!m && typeof m === "object")
+        .map((m) => ({
+          name: String(m.name ?? ""),
+          session: Boolean(m.session),
+          loggedIn: Boolean(m.loggedIn),
+          consent: Boolean(m.consent),
+          cap: m.cap == null ? null : Number(m.cap),
+          confirm: Boolean(m.confirm),
+          imap: Boolean(m.imap),
+          error: typeof m.error === "string" ? m.error : null,
+        }))
+        .filter((m) => m.name.trim().length > 0);
+      n = await sync.recordMemberStatuses(reports, checkedAt);
+    } catch {
+      return NextResponse.json({ error: "walmart_members table missing — run supabase/walmart_module.sql" }, { status: 503 });
+    }
+    return NextResponse.json({ ok: true, recorded: n });
   }
 
   // -- enrich (monitors fill in name/image/price for their retailer's rows) ----

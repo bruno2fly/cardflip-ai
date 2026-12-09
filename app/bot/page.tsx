@@ -39,6 +39,10 @@ import {
   BellRing,
   Clock,
   PackagePlus,
+  Users,
+  UserPlus,
+  Trash2,
+  Activity,
 } from "lucide-react";
 
 /* ---- zero-knowledge profile encryption (runs entirely in this browser) ----
@@ -113,9 +117,50 @@ type Snapshot = {
   agentOnline: boolean;
   activeWindow: DropWindow | null;
   orders: BotOrder[];
-  targets: Array<Target & { retailer?: string | null; sku?: string | null }>;
+  targets: Array<Target & { retailer?: string | null; sku?: string | null; members?: string[] | null }>;
   targetsWarning: string | null;
   bots?: Array<{ id: number; machine: string | null; heartbeat: string | null; online: boolean; profileReady: boolean; version: string | null }>;
+};
+
+/* ---- walmart fleet module ---- */
+type WMember = {
+  id: string;
+  name: string;
+  memberGroup: string | null;
+  consentedOn: string | null;
+  consentScope: string | null;
+  capOverride: number | null;
+  confirmOrders: boolean;
+  revoked: boolean;
+  notes: string | null;
+  status: {
+    session?: boolean;
+    loggedIn?: boolean;
+    consent?: boolean;
+    cap?: number | null;
+    confirm?: boolean;
+    imap?: boolean;
+    error?: string | null;
+    checkedAt?: string;
+  } | null;
+  updatedAt: string;
+};
+
+type WMForm = {
+  id: string | null;
+  name: string;
+  memberGroup: string;
+  consentedOn: string;
+  consentScope: string;
+  capOverride: string;
+  confirmOrders: boolean;
+  revoked: boolean;
+  notes: string;
+};
+
+const EMPTY_WM_FORM: WMForm = {
+  id: null, name: "", memberGroup: "", consentedOn: "", consentScope: "",
+  capOverride: "", confirmOrders: false, revoked: false, notes: "",
 };
 
 /* ---- add-any-product flow ---- */
@@ -229,6 +274,15 @@ export default function BotPage() {
   const [addMsg, setAddMsg] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
 
+  // walmart fleet module
+  const [wmMembers, setWmMembers] = useState<WMember[]>([]);
+  const [wmForm, setWmForm] = useState<WMForm>(EMPTY_WM_FORM);
+  const [wmShowForm, setWmShowForm] = useState(false);
+  const [wmBusy, setWmBusy] = useState(false);
+  const [wmMsg, setWmMsg] = useState<string | null>(null);
+  const [wmCheckBusy, setWmCheckBusy] = useState(false);
+  const [wmAssignOpen, setWmAssignOpen] = useState<string | null>(null);
+
   /* ---- drops radar state ---- */
   const [events, setEvents] = useState<RadarEvent[] | null>(null);
 
@@ -247,15 +301,20 @@ export default function BotPage() {
   const load = useCallback(async () => {
     setRefreshing(true);
     try {
-      const [res, pRes] = await Promise.all([
+      const [res, pRes, wmRes] = await Promise.all([
         fetch("/api/bot", { cache: "no-store" }),
         fetch(`/api/bot/profile?bot=${profileBot}`, { cache: "no-store" }),
+        fetch("/api/bot/walmart-members", { cache: "no-store" }),
       ]);
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
       setSnap(data);
       setError(null);
       if (pRes.ok) setProfileInfo(await pRes.json());
+      if (wmRes.ok) {
+        const wm = await wmRes.json();
+        if (Array.isArray(wm.members)) setWmMembers(wm.members);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load bot state");
     } finally {
@@ -523,6 +582,77 @@ export default function BotPage() {
     } finally {
       setSavingProfile(false);
     }
+  }
+
+  async function wmSave() {
+    if (!wmForm.name.trim()) { setWmMsg("Name is required"); return; }
+    setWmBusy(true);
+    setWmMsg(null);
+    try {
+      const res = await fetch("/api/bot/walmart-members", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: wmForm.id,
+          name: wmForm.name,
+          memberGroup: wmForm.memberGroup,
+          consentedOn: wmForm.consentedOn || null,
+          consentScope: wmForm.consentScope,
+          capOverride: wmForm.capOverride ? Number(wmForm.capOverride) : null,
+          confirmOrders: wmForm.confirmOrders,
+          revoked: wmForm.revoked,
+          notes: wmForm.notes,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
+      setWmForm(EMPTY_WM_FORM);
+      setWmShowForm(false);
+      setWmMsg("Saved — the Mac picks it up on its next heartbeat");
+      await load();
+    } catch (err) {
+      setWmMsg(err instanceof Error ? err.message : "Save failed");
+    } finally {
+      setWmBusy(false);
+    }
+  }
+
+  async function wmDelete(id: string) {
+    setWmBusy(true);
+    try {
+      await fetch(`/api/bot/walmart-members?id=${id}`, { method: "DELETE" });
+      await load();
+    } finally {
+      setWmBusy(false);
+    }
+  }
+
+  async function wmRunCheck() {
+    setWmCheckBusy(true);
+    setWmMsg(null);
+    try {
+      const res = await fetch("/api/bot/walmart-members", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "run-check" }),
+      });
+      const data = await res.json();
+      setWmMsg(data?.message ?? "Health check requested");
+    } catch {
+      setWmMsg("Could not request the health check");
+    } finally {
+      setWmCheckBusy(false);
+    }
+  }
+
+  async function wmAssign(sku: string, names: string[]) {
+    await fetch("/api/bot/walmart-members", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "assign-target", sku, members: names }),
+    });
+    await load();
+    setWmMsg(names.length ? `${sku} fires for: ${names.join(", ")}` : `${sku} fires for the whole fleet`);
   }
 
   async function buyNow(t: Target) {
@@ -1015,7 +1145,8 @@ export default function BotPage() {
             </div>
           )}
           {(snap?.targets ?? []).map(t => (
-            <div key={t.tcin} className="flex items-center gap-3 px-4 py-3">
+            <div key={t.tcin}>
+            <div className="flex items-center gap-3 px-4 py-3">
               {t.imageUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={t.imageUrl} alt="" className="w-10 h-10 object-cover rounded-lg bg-gray-800 flex-shrink-0" />
@@ -1034,7 +1165,16 @@ export default function BotPage() {
                 <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-blue-950/60 text-blue-300 border border-blue-800/60">Pokémon Center</span>
               )}
               {t.retailer === "walmart" && (
-                <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-yellow-950/60 text-yellow-300 border border-yellow-800/60">Walmart</span>
+                <>
+                  <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-yellow-950/60 text-yellow-300 border border-yellow-800/60">Walmart</span>
+                  <button
+                    onClick={() => setWmAssignOpen(wmAssignOpen === t.sku ? null : t.sku!)}
+                    className="flex-shrink-0 text-[10px] font-semibold text-gray-400 hover:text-gray-200 border border-gray-700 rounded px-1.5 py-0.5"
+                    title="Which fleet members buy this target (empty = everyone)"
+                  >
+                    {t.members && t.members.length ? `${t.members.length} member${t.members.length > 1 ? "s" : ""}` : "all members"}
+                  </button>
+                </>
               )}
               <button
                 onClick={() => buyNow(t)}
@@ -1065,8 +1205,190 @@ export default function BotPage() {
                 />
               </button>
             </div>
+            {t.retailer === "walmart" && wmAssignOpen === t.sku && (
+              <div className="px-4 pb-3 ml-13 bg-gray-950/60 border border-gray-800/60 rounded-lg p-3 space-y-1.5">
+                <div className="text-[11px] text-gray-500 mb-1">Members who buy this target (none checked = whole fleet):</div>
+                {wmMembers.length === 0 && (
+                  <div className="text-[11px] text-gray-600">No members yet — add them in the Walmart Fleet section below.</div>
+                )}
+                {wmMembers.filter(m => !m.revoked).map(m => (
+                  <label key={m.id} className="flex items-center gap-2 text-xs text-gray-300">
+                    <input
+                      type="checkbox"
+                      checked={!!t.members?.includes(m.name)}
+                      onChange={e => {
+                        const cur = new Set(t.members ?? []);
+                        if (e.target.checked) cur.add(m.name); else cur.delete(m.name);
+                        wmAssign(t.sku!, Array.from(cur));
+                      }}
+                    />
+                    {m.name}
+                  </label>
+                ))}
+              </div>
+            )}
+            </div>
           ))}
         </div>
+      </div>
+
+      {/* walmart fleet module */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="text-xs font-semibold uppercase tracking-widest text-gray-500 flex items-center gap-1.5">
+            <Users size={13} /> Walmart Fleet
+          </h2>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={wmRunCheck}
+              disabled={wmCheckBusy}
+              className="flex items-center gap-1 bg-blue-950/60 hover:bg-blue-900/60 disabled:opacity-50 text-blue-300 border border-blue-800/60 text-xs font-semibold px-2.5 py-1.5 rounded-lg transition-colors"
+              title="Ask the Mac to run walmart_doctor.py — every member's session, login and consent checked"
+            >
+              {wmCheckBusy ? <Loader2 size={12} className="animate-spin" /> : <Activity size={12} />} Run health check
+            </button>
+            <button
+              onClick={() => { setWmForm(EMPTY_WM_FORM); setWmShowForm(!wmShowForm); setWmMsg(null); }}
+              className="flex items-center gap-1 bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 text-xs font-semibold px-2.5 py-1.5 rounded-lg transition-colors"
+            >
+              <UserPlus size={12} /> Add member
+            </button>
+          </div>
+        </div>
+
+        {wmMsg && (
+          <div className="bg-gray-900 border border-gray-800 rounded-xl px-4 py-2 text-gray-400 text-xs">{wmMsg}</div>
+        )}
+
+        {wmShowForm && (
+          <div className="bg-gray-900 border border-gray-800 rounded-xl p-4 space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <label className="block">
+                <span className="text-[11px] text-gray-500">Name *</span>
+                <input value={wmForm.name} onChange={e => setWmForm({ ...wmForm, name: e.target.value })}
+                  placeholder="Maria Silva" className="mt-1 w-full bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 text-sm text-white" />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-gray-500">Group</span>
+                <input value={wmForm.memberGroup} onChange={e => setWmForm({ ...wmForm, memberGroup: e.target.value })}
+                  placeholder="family / wednesday crew" className="mt-1 w-full bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 text-sm text-white" />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-gray-500">Consent date</span>
+                <input type="date" value={wmForm.consentedOn} onChange={e => setWmForm({ ...wmForm, consentedOn: e.target.value })}
+                  className="mt-1 w-full bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 text-sm text-white" />
+              </label>
+              <label className="block">
+                <span className="text-[11px] text-gray-500">Cap override ($, optional)</span>
+                <input value={wmForm.capOverride} onChange={e => setWmForm({ ...wmForm, capOverride: e.target.value })}
+                  placeholder="27.00" inputMode="decimal" className="mt-1 w-full bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 text-sm text-white" />
+              </label>
+              <label className="block col-span-2">
+                <span className="text-[11px] text-gray-500">Consent scope (what they authorized)</span>
+                <input value={wmForm.consentScope} onChange={e => setWmForm({ ...wmForm, consentScope: e.target.value })}
+                  placeholder="Pokemon booster bundles, max $30 each" className="mt-1 w-full bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 text-sm text-white" />
+              </label>
+              <label className="block col-span-2">
+                <span className="text-[11px] text-gray-500">Notes</span>
+                <input value={wmForm.notes} onChange={e => setWmForm({ ...wmForm, notes: e.target.value })}
+                  placeholder="paid by gift card, phone setup done" className="mt-1 w-full bg-gray-950 border border-gray-800 rounded-lg px-3 py-2 text-sm text-white" />
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-2 text-xs text-gray-400">
+                <input type="checkbox" checked={wmForm.confirmOrders} onChange={e => setWmForm({ ...wmForm, confirmOrders: e.target.checked })} />
+                Confirm each order (approval dialog on the Mac before Place order)
+              </label>
+              <label className="flex items-center gap-2 text-xs text-gray-400">
+                <input type="checkbox" checked={wmForm.revoked} onChange={e => setWmForm({ ...wmForm, revoked: e.target.checked })} />
+                Consent revoked
+              </label>
+              <div className="flex-1" />
+              <button onClick={wmSave} disabled={wmBusy}
+                className="bg-yellow-950/60 hover:bg-yellow-900/60 disabled:opacity-50 text-yellow-300 border border-yellow-800/60 text-xs font-semibold px-3 py-2 rounded-lg transition-colors">
+                {wmBusy ? "Saving…" : wmForm.id ? "Save member" : "Add member"}
+              </button>
+            </div>
+            <p className="text-[11px] text-gray-600">
+              No passwords or card data here — those live only on the Mac. The fleet syncs this registry automatically.
+            </p>
+          </div>
+        )}
+
+        <div className="bg-gray-900 border border-gray-800 rounded-xl divide-y divide-gray-800/70">
+          {wmMembers.length === 0 && (
+            <div className="px-4 py-3 text-gray-500 text-sm">
+              No members yet — the fleet runs as just you (main). Add the people you buy for.
+            </div>
+          )}
+          {wmMembers.map(m => {
+            const st = m.status;
+            const healthy = st?.session && st?.loggedIn && st?.consent;
+            return (
+              <div key={m.id} className="px-4 py-3">
+                <div className="flex items-center gap-3">
+                  <span className={`flex-shrink-0 w-2 h-2 rounded-full ${m.revoked ? "bg-gray-600" : healthy ? "bg-green-500" : st ? "bg-red-500" : "bg-gray-600"}`}
+                    title={m.revoked ? "consent revoked" : healthy ? "ready" : st ? "needs attention" : "never checked"} />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-white text-sm font-medium truncate">
+                      {m.name}
+                      {m.memberGroup ? <span className="text-gray-500 font-normal"> · {m.memberGroup}</span> : ""}
+                      {m.capOverride != null && <span className="text-gray-400 font-normal"> · cap ${Number(m.capOverride).toFixed(2)}</span>}
+                      {m.confirmOrders && <span className="text-blue-300 font-normal"> · confirm-on</span>}
+                    </div>
+                    <div className="text-[11px] text-gray-500 mt-0.5">
+                      {m.consentedOn ? `consent ${m.consentedOn}` : m.name === "main" ? "operator" : "no consent record — fleet skips"}
+                      {st?.checkedAt ? ` · checked ${timeAgo(st.checkedAt)}` : ""}
+                      {st && !st.loggedIn ? " · session expired — re-login on the Mac" : ""}
+                      {st?.error ? ` · ${st.error}` : ""}
+                    </div>
+                  </div>
+                  <button
+                    onClick={() => { setWmForm({ id: m.id, name: m.name, memberGroup: m.memberGroup ?? "", consentedOn: m.consentedOn ?? "", consentScope: m.consentScope ?? "", capOverride: m.capOverride != null ? String(m.capOverride) : "", confirmOrders: m.confirmOrders, revoked: m.revoked, notes: m.notes ?? "" }); setWmShowForm(true); }}
+                    className="flex-shrink-0 text-gray-500 hover:text-gray-300 text-xs"
+                  >edit</button>
+                  <button onClick={() => wmDelete(m.id)} disabled={wmBusy}
+                    className="flex-shrink-0 text-gray-600 hover:text-red-400 disabled:opacity-50" title="Remove member">
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* walmart analytics — derived from the order feed */}
+        {(() => {
+          const wOrders = (snap?.orders ?? []).filter(o => (o.retailer ?? "target") === "walmart");
+          if (!wOrders.length) return null;
+          const counts = { ordered: 0, failed: 0, cancelled: 0 } as Record<string, number>;
+          const reasons = new Map<string, number>();
+          for (const o of wOrders) {
+            counts[o.status] = (counts[o.status] ?? 0) + 1;
+            if (o.status === "failed" && o.error) reasons.set(o.error, (reasons.get(o.error) ?? 0) + 1);
+          }
+          const topReasons = Array.from(reasons.entries()).sort((a, b) => b[1] - a[1]).slice(0, 4);
+          return (
+            <div className="bg-gray-900 border border-gray-800 rounded-xl px-4 py-3">
+              <div className="text-[11px] text-gray-500 uppercase tracking-widest mb-2">Walmart analytics</div>
+              <div className="flex flex-wrap gap-4 text-sm">
+                <span className="text-green-300">{counts.ordered ?? 0} ordered</span>
+                <span className="text-red-300">{counts.failed ?? 0} failed</span>
+                <span className="text-gray-400">{counts.cancelled ?? 0} cancelled</span>
+                <span className="text-gray-500">{wmMembers.filter(m => !m.revoked && m.status?.loggedIn).length}/{wmMembers.length} sessions healthy</span>
+              </div>
+              {topReasons.length > 0 && (
+                <div className="mt-2 space-y-1">
+                  {topReasons.map(([reason, n]) => (
+                    <div key={reason} className="text-[11px] text-gray-500 flex items-center gap-2">
+                      <span className="text-gray-600">{n}×</span> {reason}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* order feed */}
