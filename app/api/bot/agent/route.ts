@@ -169,16 +169,22 @@ export async function POST(req: NextRequest) {
     if ((self as { claims_paused?: boolean } | null)?.claims_paused === true) {
       return NextResponse.json({ ok: true, order: null, paused: true });
     }
+    // capabilities come from the claiming bridge: only machines with the
+    // Walmart browser buyer (the Mac mini) may claim retailer=walmart orders,
+    // so a Windows bridge never picks one up it can't run.
+    const caps = Array.isArray(body.capabilities) ? body.capabilities.filter((c): c is string => typeof c === "string") : [];
+    const canWalmart = caps.includes("walmart-browser");
     const { data: queued, error } = await supabase
       .from("bot_orders")
       .select(ORDER_COLUMNS)
       .eq("status", "queued")
       .order("created_at", { ascending: true })
-      .limit(1);
+      .limit(8);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
-    const first = (queued ?? [])[0] as
-      | { id: string; status: string; tcin: string; product_name: string; price: number | null }
-      | undefined;
+    const candidates = (queued ?? []) as Array<{ id: string; retailer: string | null }>;
+    // oldest order this machine can actually run (walmart orders need the
+    // browser-buyer capability; null/legacy retailers count as target)
+    const first = candidates.find(o => (o.retailer ?? "target") !== "walmart" || canWalmart);
     if (!first) return NextResponse.json({ ok: true, order: null });
     // atomic first-wins: only transition if STILL queued (two bots can race
     // here - the loser gets no row back and simply polls again next cycle)
@@ -187,17 +193,18 @@ export async function POST(req: NextRequest) {
       .update({ status: "running", claimed_at: new Date().toISOString(), bot_id: botId })
       .eq("id", first.id)
       .eq("status", "queued")
-      .select("id, tcin, product_name, price")
+      .select("id, tcin, product_name, retailer, price")
       .maybeSingle();
     if (updErr) return NextResponse.json({ error: updErr.message }, { status: 500 });
     if (!won) return NextResponse.json({ ok: true, order: null, raced: true });
-    const claimed = won as { id: string; tcin: string; product_name: string; price: number | null };
+    const claimed = won as { id: string; tcin: string; product_name: string; retailer: string | null; price: number | null };
     return NextResponse.json({
       ok: true,
       order: {
         id: claimed.id,
         tcin: claimed.tcin,
         productName: claimed.product_name,
+        retailer: claimed.retailer ?? "target",
         price: claimed.price,
       },
     });

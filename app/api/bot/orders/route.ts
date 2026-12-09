@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
  */
 
 export async function POST(req: NextRequest) {
-  let body: { tcin?: unknown; productName?: unknown; price?: unknown };
+  let body: { tcin?: unknown; productName?: unknown; price?: unknown; retailer?: unknown };
   try {
     body = await req.json();
   } catch {
@@ -22,12 +22,16 @@ export async function POST(req: NextRequest) {
   }
   const tcin = typeof body.tcin === "string" || typeof body.tcin === "number" ? String(body.tcin) : null;
   if (!tcin) return NextResponse.json({ error: "tcin required" }, { status: 400 });
+  const retailer = typeof body.retailer === "string" && ["target", "pokemoncenter", "walmart"].includes(body.retailer)
+    ? body.retailer
+    : "target";
 
   const order = await queueBotOrder({
     tcin,
     productName: typeof body.productName === "string" ? body.productName : "",
     price: typeof body.price === "number" ? body.price : null,
     source: "manual",
+    retailer,
   });
   if (!order) {
     return NextResponse.json({ error: "supabase not configured or insert failed" }, { status: 503 });

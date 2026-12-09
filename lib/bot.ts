@@ -95,6 +95,7 @@ export async function queueBotOrder(input: {
   productName?: string;
   price?: number | null;
   source?: BotOrderSource;
+  retailer?: string;
 }): Promise<BotOrder | null> {
   if (!supabase) return null;
   const tcin = String(input.tcin).trim();
@@ -106,6 +107,7 @@ export async function queueBotOrder(input: {
       product_name: input.productName ?? "",
       price: input.price ?? null,
       source: input.source ?? "manual",
+      retailer: input.retailer ?? "target",
       status: "queued",
     })
     .select(ORDER_COLUMNS)

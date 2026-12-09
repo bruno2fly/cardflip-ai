@@ -88,7 +88,7 @@ type BotOrder = {
   finishedAt: string | null;
 };
 
-type Target = { tcin: string; name: string; msrp: number | null; autoBuy: boolean; imageUrl?: string | null; url?: string | null };
+type Target = { tcin: string; name: string; msrp: number | null; autoBuy: boolean; imageUrl?: string | null; url?: string | null; retailer?: string | null };
 
 type ProfileInfo = { pubkey: string | null; masked: string | null; pending: boolean; updatedAt: string | null };
 
@@ -531,7 +531,7 @@ export default function BotPage() {
       const res = await fetch("/api/bot/orders", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ tcin: t.tcin, productName: t.name, price: t.msrp }),
+        body: JSON.stringify({ tcin: t.tcin, productName: t.name, price: t.msrp, retailer: t.retailer ?? "target" }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error ?? `HTTP ${res.status}`);
@@ -796,7 +796,7 @@ export default function BotPage() {
               <div className="flex items-center justify-between gap-3 flex-wrap">
                 {wmPreview ? (
                   <span className="flex items-center gap-2 text-xs text-yellow-300/90">
-                    <Bell size={13} /> Walmart is alert-only — you get pinged, then check out in the Walmart app
+                    <Bell size={13} /> Walmart auto-buy runs on the Mac mini — price guard blocks anything above your cap
                   </span>
                 ) : (
                 <label className="flex items-center gap-2 text-xs text-gray-300 cursor-pointer select-none">
@@ -1038,11 +1038,11 @@ export default function BotPage() {
               )}
               <button
                 onClick={() => buyNow(t)}
-                disabled={busyTcin === t.tcin || t.retailer === "pokemoncenter" || t.retailer === "walmart"}
+                disabled={busyTcin === t.tcin || t.retailer === "pokemoncenter"}
                 title={t.retailer === "pokemoncenter"
                   ? "Pokémon Center auto-buy coming soon — this one is alerts-only for now"
                   : t.retailer === "walmart"
-                  ? "Walmart is alert-only — check out in the Walmart app when it pings you"
+                  ? "Queue a manual order — the Mac mini checks out on Walmart (price guard enforced)"
                   : "Queue a manual order — the bot buys this now"}
                 className="flex-shrink-0 flex items-center gap-1 bg-yellow-950/60 hover:bg-yellow-900/60 disabled:opacity-50 text-yellow-300 border border-yellow-800/60 text-xs font-semibold px-2.5 py-1.5 rounded-lg transition-colors"
               >
